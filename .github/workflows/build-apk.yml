@@ -1,0 +1,70 @@
+name: Build Gozar Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (required by sing-box libbox)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Go 1.23
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.12'
+          cache: true
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK & NDK 28
+        run: |
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;28.0.13004108"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.0.13004108" >> "$GITHUB_ENV"
+
+      - name: Cache compiled sing-box libbox.aar
+        id: cache-libbox
+        uses: actions/cache@v4
+        with:
+          path: app/libs/libbox.aar
+          key: libbox-v1.12.12-arm64-arm-v1
+
+      - name: Compile official sing-box v1.12.12 core (libbox.aar)
+        if: steps.cache-libbox.outputs.cache-hit != 'true'
+        run: |
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go install -v github.com/sagernet/gomobile/cmd/gomobile@v0.1.8
+          go install -v github.com/sagernet/gomobile/cmd/gobind@v0.1.8
+          git clone --branch v1.12.12 --depth 1 https://github.com/SagerNet/sing-box.git /tmp/sing-box
+          cd /tmp/sing-box
+          go run ./cmd/internal/build_libbox -target android -platform android/arm64,android/arm
+          mkdir -p "$GITHUB_WORKSPACE/app/libs"
+          cp -f /tmp/sing-box/libbox.aar "$GITHUB_WORKSPACE/app/libs/libbox.aar"
+          ls -lh "$GITHUB_WORKSPACE/app/libs/libbox.aar"
+
+      - name: Verify embedded core library exists
+        run: test -f app/libs/libbox.aar && ls -lh app/libs/libbox.aar
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Build standalone split APKs (arm64-v8a / armeabi-v7a)
+        run: gradle assembleRelease --no-daemon
+
+      - name: Upload Gozar Standalone APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Gozar-Standalone-Android-APKs
+          path: app/build/outputs/apk/release/*.apk

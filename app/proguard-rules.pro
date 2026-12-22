@@ -1,0 +1,3 @@
+-keep class app.gozar.vpn.** { *; }
+-keep class io.nekohasekai.** { *; }
+-keep class go.** { *; }

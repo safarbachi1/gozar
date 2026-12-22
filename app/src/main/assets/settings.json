@@ -1,0 +1,15 @@
+{
+  "language": "fa",
+  "routingMode": "anti-sanction",
+  "dnsPreset": "udp://78.157.42.100",
+  "mixedPort": 10808,
+  "mtu": 1400,
+  "bypassIran": true,
+  "useRemoteIranRuleSets": false,
+  "bypassLan": true,
+  "killSwitch": true,
+  "packAi": true,
+  "packDev": true,
+  "packGaming": true,
+  "packStreaming": true
+}

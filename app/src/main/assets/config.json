@@ -1,0 +1,686 @@
+{
+  "log": {
+    "level": "warn",
+    "timestamp": false
+  },
+  "dns": {
+    "servers": [
+      {
+        "tag": "remote-dns",
+        "type": "udp",
+        "server": "78.157.42.100",
+        "server_port": 53,
+        "detour": "proxy"
+      },
+      {
+        "tag": "direct-dns",
+        "type": "local"
+      }
+    ],
+    "rules": [
+      {
+        "domain_suffix": [
+          ".ir",
+          "shaparak.ir",
+          "bmi.ir",
+          "mellatbank.ir",
+          "bankmellat.ir",
+          "bsi.ir",
+          "tejaratbank.ir",
+          "sb24.ir",
+          "bpi.ir",
+          "refah-bank.ir",
+          "aparat.com",
+          "digikala.com",
+          "snapp.ir",
+          "divar.ir",
+          "torob.com",
+          "varzesh3.com",
+          "telewebion.com",
+          "filimo.com",
+          "namava.ir",
+          "cafebazaar.ir",
+          "neshan.org",
+          "balad.ir",
+          "alibaba.ir",
+          "sheypoor.com",
+          "rubika.ir",
+          "eitaa.com",
+          "bale.ai",
+          "gap.im"
+        ],
+        "server": "direct-dns"
+      },
+      {
+        "domain_suffix": [
+          "openai.com",
+          "chatgpt.com",
+          "oaistatic.com",
+          "oaiusercontent.com",
+          "claude.ai",
+          "anthropic.com",
+          "gemini.google.com",
+          "aistudio.google.com",
+          "generativelanguage.googleapis.com",
+          "ai.google.dev",
+          "notebooklm.google.com",
+          "jules.google",
+          "antigravity.google",
+          "deepmind.google",
+          "copilot.microsoft.com",
+          "cursor.com",
+          "cursor.sh",
+          "codeium.com",
+          "windsurf.com",
+          "huggingface.co",
+          "perplexity.ai",
+          "groq.com",
+          "openrouter.ai",
+          "mistral.ai",
+          "x.ai",
+          "grok.com",
+          "poe.com",
+          "midjourney.com",
+          "elevenlabs.io",
+          "docker.io",
+          "docker.com",
+          "gcr.io",
+          "pkg.dev",
+          "npmjs.org",
+          "npmjs.com",
+          "github.com",
+          "githubusercontent.com",
+          "gitlab.com",
+          "jetbrains.com",
+          "stackoverflow.com",
+          "firebase.google.com",
+          "cloud.google.com",
+          "googleapis.com",
+          "gstatic.com",
+          "vercel.com",
+          "netlify.com",
+          "cloudflare.com",
+          "crates.io",
+          "pypi.org",
+          "nuget.org",
+          "gradle.org",
+          "maven.org",
+          "oracle.com",
+          "nvidia.com",
+          "epicgames.com",
+          "unrealengine.com",
+          "steampowered.com",
+          "steamcommunity.com",
+          "riotgames.com",
+          "leagueoflegends.com",
+          "valorant.com",
+          "playstation.com",
+          "xbox.com",
+          "ea.com",
+          "ubisoft.com",
+          "battlenet.com",
+          "discord.com",
+          "discordapp.com",
+          "discord.gg",
+          "roblox.com",
+          "minecraft.net",
+          "youtube.com",
+          "googlevideo.com",
+          "ytimg.com",
+          "spotify.com",
+          "netflix.com",
+          "twitch.tv",
+          "soundcloud.com",
+          "vimeo.com",
+          "reddit.com",
+          "x.com",
+          "twitter.com"
+        ],
+        "server": "remote-dns"
+      }
+    ],
+    "final": "direct-dns",
+    "strategy": "prefer_ipv4"
+  },
+  "inbounds": [
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 10808,
+      "set_system_proxy": true
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "proxy",
+      "outbounds": [
+        "VLESS-DE-1",
+        "HY2-XX-2",
+        "HY2-XX-3",
+        "HY2-XX-4",
+        "HY2-XX-5",
+        "HY2-XX-6",
+        "VLESS-IR-7",
+        "VLESS-TR-8",
+        "VLESS-XX-9",
+        "VLESS-TR-10",
+        "VLESS-XX-11",
+        "VLESS-US-12",
+        "VLESS-XX-13",
+        "VLESS-XX-14",
+        "VLESS-IR-15",
+        "VLESS-XX-16",
+        "VLESS-DE-17",
+        "VLESS-IR-18",
+        "VLESS-XX-19",
+        "VLESS-NL-20",
+        "direct"
+      ],
+      "default": "VLESS-DE-1"
+    },
+    {
+      "type": "vless",
+      "tag": "VLESS-DE-1",
+      "server": "www.fervian.ir",
+      "server_port": 443,
+      "uuid": "0dfd64b9-3592-40dd-a73a-194a5686cdc2",
+      "tls": {
+        "enabled": true,
+        "server_name": "tgju.org",
+        "insecure": false,
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "I_pV36Nsi7y4EFSDPk6rcKG-VyJzFuf-bJtXEL_sFnM",
+          "short_id": "42"
+        }
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "HY2-XX-2",
+      "server": "129.225.181.46",
+      "server_port": 8443,
+      "password": "oracle_hy2_pass_2026",
+      "tls": {
+        "enabled": true,
+        "server_name": "off%2cjp%2cjp",
+        "insecure": true
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "HY2-XX-3",
+      "server": "185.184.223.135",
+      "server_port": 443,
+      "password": "9df5fd4683520f3ca1b87bf140efd3e3",
+      "tls": {
+        "enabled": true,
+        "server_name": "185.184.223.135",
+        "insecure": true
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "HY2-XX-4",
+      "server": "8.211.175.236",
+      "server_port": 8443,
+      "password": "u63SxILNwtrQZ7Y1ZrFaZfsA",
+      "tls": {
+        "enabled": true,
+        "server_name": "bing.com,jp,jp",
+        "insecure": true
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "HY2-XX-5",
+      "server": "132.226.226.189",
+      "server_port": 50160,
+      "password": "1671a252e2a97dc2bda4e515475931da",
+      "tls": {
+        "enabled": true,
+        "server_name": "132.226.226.189%2ckr%2ckr",
+        "insecure": true
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "HY2-XX-6",
+      "server": "202.146.222.29",
+      "server_port": 443,
+      "password": "H7mP2xY9kJ4nQ8wR5tF6vB3z",
+      "tls": {
+        "enabled": true,
+        "server_name": "https%253a%252f%252ft.me%252fwangcai2%25c3%25bc%25c3%25a1",
+        "insecure": true
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "VLESS-IR-7",
+      "server": "wwww.fervian.ir",
+      "server_port": 443,
+      "uuid": "0dfd64b9-3592-40dd-a73a-194a5686cdc2",
+      "tls": {
+        "enabled": true,
+        "server_name": "tgju.org",
+        "insecure": false,
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "I_pV36Nsi7y4EFSDPk6rcKG-VyJzFuf-bJtXEL_sFnM",
+          "short_id": "625ca087"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "VLESS-TR-8",
+      "server": "game.celvixo.ir",
+      "server_port": 2087,
+      "uuid": "0ef31829-355f-4d5b-f3f0-261abafcacf6",
+      "transport": {
+        "type": "ws",
+        "path": "/",
+        "headers": {
+          "Host": "cp.xelzano.ir"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "VLESS-XX-9",
+      "server": "31.56.18.99",
+      "server_port": 443,
+      "uuid": "0ef68b29-266e-4e0a-b935-eaa02975a439",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "play.cloudconsole.ru",
+        "insecure": false,
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "RtoBkG8dr6pam2Z7bskxQxSlw17C1pDfzYeafDo2nG8",
+          "short_id": "d16188300cd57a53"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "VLESS-TR-10",
+      "server": "game.celvixo.ir",
+      "server_port": 2087,
+      "uuid": "0f289ecb-831a-44c1-e0bf-5c20bc58748b",
+      "transport": {
+        "type": "ws",
+        "path": "/",
+        "headers": {
+          "Host": "cp.xelzano.ir"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "VLESS-XX-11",
+      "server": "116.202.2.27",
+      "server_port": 2053,
+      "uuid": "0f2b674f-1855-47d3-aa4e-e5e3c637ebcf",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "91.98.44.116",
+        "insecure": false,
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "kQ80VUyUaQF2Qczqb4XqnNdGD8pYwuVNqBEezMjtBTc",
+          "short_id": "72a35f6d88599886"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "VLESS-US-12",
+      "server": "199.232.78.159",
+      "server_port": 443,
+      "uuid": "0f350a5d-e801-4eca-a1b9-abe9798ad48a",
+      "tls": {
+        "enabled": true,
+        "server_name": "ssl.fastly.com",
+        "insecure": true
+      },
+      "transport": {
+        "type": "ws",
+        "path": "/TELEGRAM_NUFiLTER,TELEGRAM_NUFiLTER,TELEGRAM_NUFiLTER,TELEGRAM_NUFiLTER,TELEGRAM_NUFiLTER,TELEGRAM_NUFiLTER,TELEGRAM_NUFiLTER?ed=2053",
+        "headers": {
+          "Host": "pan1.global.ssl.fastly.net"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "VLESS-XX-13",
+      "server": "157.180.19.140",
+      "server_port": 443,
+      "uuid": "0f3ab1b4-3cd2-4e5e-ac12-25efbe4a36ea",
+      "tls": {
+        "enabled": true,
+        "server_name": "stackoverflow.com",
+        "insecure": false,
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "2760Jz3dYgybn1MDTT2dsr5WAKPPTPnTnmsjWjJbFzU",
+          "short_id": "21"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "VLESS-XX-14",
+      "server": "188.114.97.6",
+      "server_port": 443,
+      "uuid": "1043634e-8d9d-4736-83fa-f14ddc9d464c",
+      "tls": {
+        "enabled": true,
+        "server_name": "dfsuporte.garena.com.ex33r.eu.cc",
+        "insecure": false
+      },
+      "transport": {
+        "type": "ws",
+        "path": "/id-amz",
+        "headers": {
+          "Host": "dfsuporte.garena.com.ex33r.eu.cc"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "VLESS-IR-15",
+      "server": "fast1.mrsf.ir",
+      "server_port": 443,
+      "uuid": "1066d253-ee38-47d8-a599-a431c7f658ee",
+      "tls": {
+        "enabled": true,
+        "server_name": "digikala.com.",
+        "insecure": true,
+        "alpn": [
+          "h3",
+          "h2",
+          "http/1.1"
+        ],
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "VLESS-XX-16",
+      "server": "emotionalsupportbrick.space",
+      "server_port": 443,
+      "uuid": "106a7dd1-8701-4016-82fb-eb75226390ff",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "emotionalsupportbrick.space",
+        "insecure": false,
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "22mH2kO_6Q43slZjf-njD9TMv9xeYMA1P28PzEtqOWo",
+          "short_id": ""
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "VLESS-DE-17",
+      "server": "24c-48cf-8-de-d.vitaminp.ir",
+      "server_port": 443,
+      "uuid": "109fe686-024c-48cf-8f74-6a8e938a0464",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "24c-48cf-8-de-d.vitaminp.ir",
+        "insecure": false,
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "VLESS-IR-18",
+      "server": "gold.zweshop.ir",
+      "server_port": 2053,
+      "uuid": "10b7b103-bb2f-47ce-a7f4-665172253743",
+      "tls": {
+        "enabled": true,
+        "server_name": "cf.dvsv.ir",
+        "insecure": false,
+        "alpn": [
+          "h2"
+        ],
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      },
+      "transport": {
+        "type": "grpc",
+        "service_name": ""
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "VLESS-XX-19",
+      "server": "95.217.24.236",
+      "server_port": 2087,
+      "uuid": "10d85f65-f8d6-4504-b1e2-94649db1577a",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "62.238.41.21",
+        "insecure": false,
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "KN8tFlpIwPgJGwUCG7Pp9c9c0juYKPvNIv4kFHwqbyk",
+          "short_id": "a32cfb5deca913ad"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "VLESS-NL-20",
+      "server": "yt.nl.xanka.best",
+      "server_port": 2761,
+      "uuid": "10e2817c-9a84-4c42-9eff-a8cfd6ec9283",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "nl.xanka.best",
+        "insecure": false,
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "d9ncsYIjJIiCaqLszDyLhZoZ9-XMYYhBrlHUyuHFxQo",
+          "short_id": "a4e1fd84"
+        }
+      }
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "direct"
+      },
+      {
+        "domain_suffix": [
+          ".ir",
+          "shaparak.ir",
+          "bmi.ir",
+          "mellatbank.ir",
+          "bankmellat.ir",
+          "bsi.ir",
+          "tejaratbank.ir",
+          "sb24.ir",
+          "bpi.ir",
+          "refah-bank.ir",
+          "aparat.com",
+          "digikala.com",
+          "snapp.ir",
+          "divar.ir",
+          "torob.com",
+          "varzesh3.com",
+          "telewebion.com",
+          "filimo.com",
+          "namava.ir",
+          "cafebazaar.ir",
+          "neshan.org",
+          "balad.ir",
+          "alibaba.ir",
+          "sheypoor.com",
+          "rubika.ir",
+          "eitaa.com",
+          "bale.ai",
+          "gap.im"
+        ],
+        "outbound": "direct"
+      },
+      {
+        "domain_suffix": [
+          "openai.com",
+          "chatgpt.com",
+          "oaistatic.com",
+          "oaiusercontent.com",
+          "claude.ai",
+          "anthropic.com",
+          "gemini.google.com",
+          "aistudio.google.com",
+          "generativelanguage.googleapis.com",
+          "ai.google.dev",
+          "notebooklm.google.com",
+          "jules.google",
+          "antigravity.google",
+          "deepmind.google",
+          "copilot.microsoft.com",
+          "cursor.com",
+          "cursor.sh",
+          "codeium.com",
+          "windsurf.com",
+          "huggingface.co",
+          "perplexity.ai",
+          "groq.com",
+          "openrouter.ai",
+          "mistral.ai",
+          "x.ai",
+          "grok.com",
+          "poe.com",
+          "midjourney.com",
+          "elevenlabs.io",
+          "docker.io",
+          "docker.com",
+          "gcr.io",
+          "pkg.dev",
+          "npmjs.org",
+          "npmjs.com",
+          "github.com",
+          "githubusercontent.com",
+          "gitlab.com",
+          "jetbrains.com",
+          "stackoverflow.com",
+          "firebase.google.com",
+          "cloud.google.com",
+          "googleapis.com",
+          "gstatic.com",
+          "vercel.com",
+          "netlify.com",
+          "cloudflare.com",
+          "crates.io",
+          "pypi.org",
+          "nuget.org",
+          "gradle.org",
+          "maven.org",
+          "oracle.com",
+          "nvidia.com",
+          "epicgames.com",
+          "unrealengine.com",
+          "steampowered.com",
+          "steamcommunity.com",
+          "riotgames.com",
+          "leagueoflegends.com",
+          "valorant.com",
+          "playstation.com",
+          "xbox.com",
+          "ea.com",
+          "ubisoft.com",
+          "battlenet.com",
+          "discord.com",
+          "discordapp.com",
+          "discord.gg",
+          "roblox.com",
+          "minecraft.net",
+          "youtube.com",
+          "googlevideo.com",
+          "ytimg.com",
+          "spotify.com",
+          "netflix.com",
+          "twitch.tv",
+          "soundcloud.com",
+          "vimeo.com",
+          "reddit.com",
+          "x.com",
+          "twitter.com"
+        ],
+        "outbound": "proxy"
+      }
+    ],
+    "final": "direct",
+    "auto_detect_interface": true,
+    "default_domain_resolver": "direct-dns"
+  }
+}
