@@ -223,7 +223,7 @@ object UriParser {
 
     fun decodeBase64(input: String): String {
         return try {
-            val clean = input.trim().replace("\s".toRegex(), "").replace('-', '+').replace('_', '/')
+            val clean = input.trim().replace("\\s".toRegex(), "").replace('-', '+').replace('_', '/')
             val padded = clean + "=".repeat((4 - clean.length % 4) % 4)
             String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8)
         } catch (_: Exception) {
@@ -296,11 +296,15 @@ object UriParser {
             line.startsWith("wireguard://", true) -> "wireguard" to line
             else -> return null
         }
-        val u = URI(norm)
+        val fragIdx = norm.indexOf('#')
+        val withoutFrag = if (fragIdx >= 0) norm.substring(0, fragIdx) else norm
+        val rawFrag = if (fragIdx >= 0) norm.substring(fragIdx + 1) else ""
+        val beforeQuery = withoutFrag.substringBefore('?')
+        val u = URI(beforeQuery)
         val host = (u.host ?: "").trim('[', ']')
         if (host.isBlank()) return null
         val port = if (u.port > 0) u.port else if (proto == "wireguard") 51820 else 443
-        var name = unesc(u.rawFragment ?: "").trim()
+        var name = unesc(rawFrag).trim()
         if (name.isBlank()) name = "${proto.uppercase(Locale.ROOT)} $host:$port"
         if (name.length > 64) name = name.substring(0, 64)
         var cc = CountryHelper.detect(name, host)
