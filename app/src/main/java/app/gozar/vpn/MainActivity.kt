@@ -59,6 +59,10 @@ import java.net.Proxy
 import java.net.Socket
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 private val GozarBg = Color(0xFFF8FAFC)
 private val GozarCard = Color(0xFFFFFFFF)
@@ -324,22 +328,44 @@ private fun GozarApp() {
     fun runTcpPing(batch: List<ServerEntry>) {
         if (isTesting || batch.isEmpty()) return
         isTesting = true
-        testProgress = if (isFa) "تست پینگ TCP روی ${batch.size} سرور…" else "TCP ping on ${batch.size} servers…"
-        addLog("Testing TCP ping for ${batch.size} servers...")
+        val total = batch.size
+        testProgress = if (isFa) "تست TCP: 0/$total…" else "TCP ping: 0/$total…"
+        addLog("Testing parallel TCP ping for $total servers...")
         scope.launch {
-            val results = mutableMapOf<String, Int>()
+            val results = ConcurrentHashMap<String, Int>()
+            val done = AtomicInteger(0)
+            val okCountRef = AtomicInteger(0)
             withContext(Dispatchers.IO) {
-                for (s in batch) {
-                    val start = System.currentTimeMillis()
-                    val ok = try {
-                        Socket().use { sock ->
-                            sock.connect(InetSocketAddress(s.host, s.port), 2200)
+                val pool = Executors.newFixedThreadPool(minOf(12, total.coerceAtLeast(1)))
+                try {
+                    for (s in batch) {
+                        pool.execute {
+                            val start = System.currentTimeMillis()
+                            val ok = try {
+                                Socket().use { sock ->
+                                    sock.connect(InetSocketAddress(s.host, s.port), 1200)
+                                }
+                                true
+                            } catch (_: Exception) {
+                                false
+                            }
+                            val ms = if (ok) (System.currentTimeMillis() - start).toInt().coerceAtLeast(1) else -1
+                            results[s.id] = ms
+                            val curOk = if (ok) okCountRef.incrementAndGet() else okCountRef.get()
+                            val curDone = done.incrementAndGet()
+                            scope.launch(Dispatchers.Main) {
+                                testProgress = if (isFa) {
+                                    "تست TCP: $curDone/$total ($curOk سالم)…"
+                                } else {
+                                    "TCP ping: $curDone/$total ($curOk OK)…"
+                                }
+                            }
                         }
-                        true
-                    } catch (_: Exception) {
-                        false
                     }
-                    results[s.id] = if (ok) (System.currentTimeMillis() - start).toInt().coerceAtLeast(1) else -1
+                    pool.shutdown()
+                    pool.awaitTermination((total.toLong() * 200L + 5000L).coerceAtLeast(8000L), TimeUnit.MILLISECONDS)
+                } catch (_: Exception) {
+                    pool.shutdownNow()
                 }
             }
             val updated = sortServers(
@@ -350,7 +376,7 @@ private fun GozarApp() {
             )
             persistServers(updated)
             val okCount = results.values.count { it > 0 }
-            addLog("TCP ping complete: $okCount/${batch.size} reachable.")
+            addLog("TCP ping complete: $okCount/$total reachable.")
             testProgress = ""
             isTesting = false
         }
@@ -364,7 +390,7 @@ private fun GozarApp() {
         addLog("Real URL test ($targetUrl) on ${batch.size} server(s)...")
         scope.launch {
             val results = withContext(Dispatchers.IO) {
-                RealUrlTester.probeBatch(ctx, batch, targetUrl, timeoutMs = 6500) { done, total, okCount ->
+                RealUrlTester.probeBatch(ctx, batch, targetUrl, timeoutMs = 3800) { done, total, okCount ->
                     scope.launch(Dispatchers.Main) {
                         testProgress = if (isFa) {
                             "تست گوگل: $done/$total ($okCount سالم)…"

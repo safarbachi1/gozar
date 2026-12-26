@@ -102,8 +102,32 @@ object AntiSanctionData {
         SubSource("Large Merged Pool (mahdibland)", "https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/sub_merge.txt", false, "", "Not fetched")
     )
 
+    val telegramDomains = listOf(
+        "telegram.org",
+        "t.me",
+        "tdesktop.com",
+        "telegra.ph",
+        "telesco.pe",
+        "tx.me",
+        "tg.dev",
+        "telegram-cdn.org",
+        "cdn-telegram.org"
+    )
+
+    val telegramCidrs = listOf(
+        "91.108.4.0/22",
+        "91.108.8.0/22",
+        "91.108.12.0/22",
+        "91.108.16.0/22",
+        "91.108.20.0/22",
+        "91.108.56.0/22",
+        "149.154.160.0/20",
+        "185.76.151.0/24"
+    )
+
     val aiEndpoints = listOf(
         EndpointResult("Google 204", "https://www.google.com/generate_204"),
+        EndpointResult("Telegram", "https://api.telegram.org/"),
         EndpointResult("Gemini", "https://gemini.google.com/"),
         EndpointResult("AI Studio", "https://aistudio.google.com/"),
         EndpointResult("ChatGPT", "https://chatgpt.com/"),
@@ -224,7 +248,7 @@ object UriParser {
 
     fun decodeBase64(input: String): String {
         return try {
-            val clean = input.trim().replace("\\s".toRegex(), "").replace('-', '+').replace('_', '/')
+            val clean = input.trim().replace("\s".toRegex(), "").replace('-', '+').replace('_', '/')
             val padded = clean + "=".repeat((4 - clean.length % 4) % 4)
             String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8)
         } catch (_: Exception) {

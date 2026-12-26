@@ -25,6 +25,13 @@ object ConfigBuilder {
         return clean.contains(':') || Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(clean)
     }
 
+    fun isIranOnlyDns(rawUrl: String): Boolean {
+        val lower = rawUrl.trim().lowercase()
+        return lower.contains("shecan.ir") ||
+            lower.contains("10.202.10.") ||
+            lower.contains("78.157.42.")
+    }
+
     private fun dnsEntry(rawUrl: String, tag: String, detour: String?): JSONObject {
         val u = try {
             URI(if (rawUrl.contains("://")) rawUrl.trim() else "udp://${rawUrl.trim()}")
@@ -72,7 +79,14 @@ object ConfigBuilder {
                         .put("security", o.optString("scy", "auto"))
                         .put("alter_id", o.optString("aid", "0").toIntOrNull() ?: 0)
                     if (o.optString("tls") == "tls") {
-                        out.put("tls", JSONObject().put("enabled", true).put("server_name", o.optString("sni").ifBlank { s.host }))
+                        val tls = JSONObject()
+                            .put("enabled", true)
+                            .put("server_name", o.optString("sni").ifBlank { s.host })
+                        val insecureFlag = o.opt("allowInsecure")
+                        if (insecureFlag == true || insecureFlag == 1 || insecureFlag?.toString() == "1" || insecureFlag?.toString()?.equals("true", true) == true) {
+                            tls.put("insecure", true)
+                        }
+                        out.put("tls", tls)
                     }
                     if (o.optString("net") == "ws") {
                         val tr = JSONObject().put("type", "ws").put("path", o.optString("path", "/").ifBlank { "/" })
@@ -115,6 +129,9 @@ object ConfigBuilder {
                         val tls = JSONObject()
                             .put("enabled", true)
                             .put("server_name", q["sni"] ?: q["peer"] ?: s.host)
+                        if (q["insecure"] == "1" || q["allowinsecure"] == "1") {
+                            tls.put("insecure", true)
+                        }
                         val fp = (q["fp"] ?: "chrome").lowercase().ifBlank { "chrome" }
                         if (sec == "reality" || pbk.isNotBlank()) {
                             tls.put("utls", JSONObject().put("enabled", true).put("fingerprint", fp))
@@ -142,13 +159,30 @@ object ConfigBuilder {
                 "trojan" -> {
                     val u = URI(s.rawUri)
                     val q = queryMap(u.rawQuery)
-                    JSONObject()
+                    val tls = JSONObject()
+                        .put("enabled", true)
+                        .put("server_name", q["sni"] ?: q["peer"] ?: s.host)
+                    if (q["insecure"] == "1" || q["allowinsecure"] == "1") {
+                        tls.put("insecure", true)
+                    }
+                    val out = JSONObject()
                         .put("type", "trojan")
                         .put("tag", "proxy")
                         .put("server", s.host)
                         .put("server_port", s.port)
                         .put("password", u.rawUserInfo ?: "")
-                        .put("tls", JSONObject().put("enabled", true).put("server_name", q["sni"] ?: s.host))
+                        .put("tls", tls)
+                    when ((q["type"] ?: "tcp").lowercase()) {
+                        "ws" -> {
+                            val tr = JSONObject().put("type", "ws").put("path", q["path"] ?: "/")
+                            q["host"]?.takeIf { it.isNotBlank() }?.let { tr.put("headers", JSONObject().put("Host", it)) }
+                            out.put("transport", tr)
+                        }
+                        "grpc" -> {
+                            out.put("transport", JSONObject().put("type", "grpc").put("service_name", q["servicename"] ?: q["path"] ?: ""))
+                        }
+                    }
+                    out
                 }
                 "hy2" -> {
                     val u = URI("hysteria2://" + s.rawUri.substringAfter("://"))
@@ -173,6 +207,12 @@ object ConfigBuilder {
                     val info = u.rawUserInfo ?: ""
                     val uuid = info.substringBefore(':')
                     val pass = if (info.contains(':')) info.substringAfter(':') else ""
+                    val tls = JSONObject()
+                        .put("enabled", true)
+                        .put("server_name", q["sni"] ?: s.host)
+                    if (q["insecure"] == "1" || q["allowinsecure"] == "1") {
+                        tls.put("insecure", true)
+                    }
                     JSONObject()
                         .put("type", "tuic")
                         .put("tag", "proxy")
@@ -181,7 +221,7 @@ object ConfigBuilder {
                         .put("uuid", uuid)
                         .put("password", pass)
                         .put("congestion_control", q["congestion_control"] ?: "bbr")
-                        .put("tls", JSONObject().put("enabled", true).put("server_name", q["sni"] ?: s.host))
+                        .put("tls", tls)
                 }
                 else -> null
             }
@@ -279,7 +319,8 @@ object ConfigBuilder {
                 JSONObject()
                     .put("servers", JSONArray().put(JSONObject().put("tag", "direct-dns").put("type", "local")))
                     .put("final", "direct-dns")
-                    .put("strategy", "prefer_ipv4")
+                    .put("strategy", "ipv4_only")
+                    .put("independent_cache", true)
             )
             .put("inbounds", inbounds)
             .put("outbounds", outbounds)
@@ -309,14 +350,27 @@ object ConfigBuilder {
         if (st.packDev) proxyDomains.addAll(AntiSanctionData.devDomains)
         if (st.packGaming) proxyDomains.addAll(AntiSanctionData.gamingDomains)
         if (st.packStreaming) proxyDomains.addAll(AntiSanctionData.streamingDomains)
+        if (isRuleBased) proxyDomains.addAll(AntiSanctionData.telegramDomains)
         proxyDomains.addAll(AntiSanctionData.splitDomains(st.customProxyDomains))
 
         val directDomains = linkedSetOf<String>()
         if (useIran) directDomains.addAll(AntiSanctionData.iranDomains)
         directDomains.addAll(AntiSanctionData.splitDomains(st.customDirectDomains))
 
+        val iranDnsSelected = isIranOnlyDns(st.dnsPreset)
+        val effectiveRemoteDnsUrl = if (iranDnsSelected && !isAntiOnly && st.routingMode != "direct") {
+            "https://1.1.1.1/dns-query"
+        } else {
+            st.dnsPreset
+        }
+        val remoteDnsDetour = if (iranDnsSelected && (isAntiOnly || st.routingMode == "direct")) {
+            null
+        } else {
+            "proxy"
+        }
+
         val dnsServers = JSONArray()
-            .put(dnsEntry(st.dnsPreset, "remote-dns", "proxy"))
+            .put(dnsEntry(effectiveRemoteDnsUrl, "remote-dns", remoteDnsDetour))
             .put(JSONObject().put("tag", "direct-dns").put("type", "local"))
 
         val dnsRules = JSONArray()
@@ -337,6 +391,9 @@ object ConfigBuilder {
             .put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
         if (st.bypassLan) {
             routeRules.put(JSONObject().put("ip_is_private", true).put("outbound", "direct"))
+        }
+        if (st.routingMode != "direct") {
+            routeRules.put(JSONObject().put("ip_cidr", JSONArray(AntiSanctionData.telegramCidrs)).put("outbound", "proxy"))
         }
         if (isRuleBased) {
             if (directDomains.isNotEmpty()) {
@@ -375,7 +432,7 @@ object ConfigBuilder {
                     .put("mtu", st.mtu.coerceIn(1200, 1500))
                     .put("auto_route", true)
                     .put("strict_route", st.killSwitch)
-                    .put("stack", "mixed")
+                    .put("stack", "gvisor")
             )
         }
         inbounds.put(
@@ -402,7 +459,8 @@ object ConfigBuilder {
                     .put("servers", dnsServers)
                     .put("rules", dnsRules)
                     .put("final", if (st.routingMode == "direct" || isAntiOnly) "direct-dns" else "remote-dns")
-                    .put("strategy", "prefer_ipv4")
+                    .put("strategy", "ipv4_only")
+                    .put("independent_cache", true)
             )
             .put("inbounds", inbounds)
             .put("outbounds", outbounds)

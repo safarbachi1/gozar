@@ -38,11 +38,13 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface as JavaNetworkInterface
 import java.net.Proxy
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.URL
 import java.net.UnknownHostException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -254,7 +256,22 @@ object RealUrlTester {
         }
     }
 
-    fun probeSingle(context: Context, server: ServerEntry, targetUrl: String, timeoutMs: Int = 6500): Int {
+    private fun isTcpProtocol(protocol: String): Boolean {
+        return protocol == "vless" || protocol == "vmess" || protocol == "trojan" || protocol == "ss"
+    }
+
+    private fun quickTcpCheck(host: String, port: Int, timeoutMs: Int = 1000): Boolean {
+        return try {
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress(host, port), timeoutMs)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun probeSingle(context: Context, server: ServerEntry, targetUrl: String, timeoutMs: Int = 3500): Int {
         val port = allocateFreePorts(1).firstOrNull() ?: return -1
         val built = ConfigBuilder.buildProbeConfig(listOf(server to port)) ?: return -1
         var service: BoxService? = null
@@ -262,7 +279,7 @@ object RealUrlTester {
             GozarVpnService.ensureLibboxSetup(context)
             service = Libbox.newService(built.first, HeadlessProbePlatform())
             service.start()
-            Thread.sleep(120)
+            Thread.sleep(60)
             httpProbeThroughPort(port, targetUrl, timeoutMs)
         } catch (_: Throwable) {
             -1
@@ -275,13 +292,13 @@ object RealUrlTester {
         context: Context,
         servers: List<ServerEntry>,
         rawUrl: String,
-        timeoutMs: Int = 6500,
+        timeoutMs: Int = 3800,
         onProgress: (done: Int, total: Int, okCount: Int) -> Unit
     ): Map<String, Int> {
         val targetUrl = rawUrl.trim().let {
             if (it.startsWith("https://", true) || it.startsWith("http://", true)) it else DEFAULT_TEST_URL
         }
-        val results = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        val results = ConcurrentHashMap<String, Int>()
         if (servers.isEmpty()) return results
 
         val total = servers.size
@@ -296,17 +313,54 @@ object RealUrlTester {
             return results
         }
 
-        val ports = allocateFreePorts(servers.size)
-        val paired = servers.zip(ports)
+        // Fast parallel TCP pre-filter for TCP protocols so dead IPs never waste core probe slots
+        val candidates = ConcurrentHashMap.newKeySet<String>()
+        val prePool = Executors.newFixedThreadPool(minOf(12, servers.size.coerceAtLeast(1)))
+        val tcpSkipped = AtomicInteger(0)
+        try {
+            for (s in servers) {
+                if (!isTcpProtocol(s.protocol)) {
+                    candidates.add(s.id)
+                    continue
+                }
+                prePool.execute {
+                    if (quickTcpCheck(s.host, s.port, 1000)) {
+                        candidates.add(s.id)
+                    } else {
+                        results[s.id] = -1
+                        tcpSkipped.incrementAndGet()
+                        onProgress(done.incrementAndGet(), total, ok.get())
+                    }
+                }
+            }
+            prePool.shutdown()
+            prePool.awaitTermination(8000L, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+            prePool.shutdownNow()
+        }
+
+        val skippedCount = tcpSkipped.get()
+        if (skippedCount > 0) {
+            VpnState.log("Pre-filter skipped $skippedCount unreachable TCP server(s).")
+        }
+
+        val aliveCandidates = servers.filter { candidates.contains(it.id) }
+        if (aliveCandidates.isEmpty()) return results
+
+        val ports = allocateFreePorts(aliveCandidates.size)
+        val paired = aliveCandidates.zip(ports)
         val built = ConfigBuilder.buildProbeConfig(paired)
         if (built == null) {
-            servers.forEach { results[it.id] = -1 }
+            aliveCandidates.forEach {
+                results[it.id] = -1
+                onProgress(done.incrementAndGet(), total, ok.get())
+            }
             return results
         }
 
         // Mark unsupported servers immediately
         val acceptedIds = built.second.map { it.first.id }.toSet()
-        for (s in servers) {
+        for (s in aliveCandidates) {
             if (s.id !in acceptedIds) {
                 results[s.id] = -1
                 onProgress(done.incrementAndGet(), total, ok.get())
@@ -318,17 +372,17 @@ object RealUrlTester {
             val svc = Libbox.newService(built.first, HeadlessProbePlatform())
             batchService = svc
             svc.start()
-            Thread.sleep(180)
+            Thread.sleep(60)
             true
         } catch (t: Throwable) {
-            VpnState.log("Batch probe fallback to single mode: ${t.message ?: t.javaClass.simpleName}")
+            VpnState.log("Batch probe fallback to parallel single mode: ${t.message ?: t.javaClass.simpleName}")
             try { batchService?.close() } catch (_: Throwable) {}
             batchService = null
             false
         }
 
         if (batchStarted) {
-            val pool = Executors.newFixedThreadPool(minOf(5, built.second.size.coerceAtLeast(1)))
+            val pool = Executors.newFixedThreadPool(minOf(10, built.second.size.coerceAtLeast(1)))
             try {
                 for ((server, port) in built.second) {
                     pool.execute {
@@ -339,19 +393,29 @@ object RealUrlTester {
                     }
                 }
                 pool.shutdown()
-                pool.awaitTermination((timeoutMs.toLong() * 4L + 15000L), TimeUnit.MILLISECONDS)
+                pool.awaitTermination((timeoutMs.toLong() * 2L + 6000L), TimeUnit.MILLISECONDS)
             } catch (_: Exception) {
                 pool.shutdownNow()
             } finally {
                 try { batchService?.close() } catch (_: Throwable) {}
             }
         } else {
-            // Safe 1-by-1 fallback so a single malformed server never fails the whole test
-            for ((server, _) in built.second) {
-                val ms = probeSingle(context, server, targetUrl, timeoutMs)
-                results[server.id] = ms
-                val curOk = if (ms > 0) ok.incrementAndGet() else ok.get()
-                onProgress(done.incrementAndGet(), total, curOk)
+            // Parallel fallback so a single malformed server never stalls the batch
+            val fallbackTimeout = timeoutMs.coerceAtMost(3500)
+            val fbPool = Executors.newFixedThreadPool(minOf(5, built.second.size.coerceAtLeast(1)))
+            try {
+                for ((server, _) in built.second) {
+                    fbPool.execute {
+                        val ms = probeSingle(context, server, targetUrl, fallbackTimeout)
+                        results[server.id] = ms
+                        val curOk = if (ms > 0) ok.incrementAndGet() else ok.get()
+                        onProgress(done.incrementAndGet(), total, curOk)
+                    }
+                }
+                fbPool.shutdown()
+                fbPool.awaitTermination((fallbackTimeout.toLong() * 4L + 10000L), TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {
+                fbPool.shutdownNow()
             }
         }
 
@@ -446,6 +510,16 @@ class GozarVpnService : VpnService(), PlatformInterface {
             }
 
             ensureLibboxSetup(this)
+
+            try {
+                val root = org.json.JSONObject(configJson)
+                val routeFinal = root.optJSONObject("route")?.optString("final", "?") ?: "?"
+                val dnsObj = root.optJSONObject("dns")
+                val remoteDns = dnsObj?.optJSONArray("servers")?.optJSONObject(0)
+                val dnsDesc = remoteDns?.let { "${it.optString("type")}:${it.optString("server")}" } ?: "local"
+                val tunStack = root.optJSONArray("inbounds")?.optJSONObject(0)?.optString("stack", "gvisor") ?: "gvisor"
+                VpnState.log("Tunnel route=$routeFinal | stack=$tunStack | dns=$dnsDesc (ipv4_only)")
+            } catch (_: Exception) {}
 
             VpnState.log("Starting embedded sing-box core for $serverName...")
             val service = Libbox.newService(configJson, this)
@@ -678,6 +752,14 @@ class GozarVpnService : VpnService(), PlatformInterface {
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
+        fun bindUnderlying(network: Network?) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                try {
+                    setUnderlyingNetworks(if (network != null) arrayOf(network) else null)
+                } catch (_: Exception) {}
+            }
+        }
+
         fun notifyFrom(network: Network?, lp: LinkProperties?) {
             val name = lp?.interfaceName ?: return
             val idx = try {
@@ -687,6 +769,7 @@ class GozarVpnService : VpnService(), PlatformInterface {
             }
             val caps = if (network != null) cm.getNetworkCapabilities(network) else null
             val isExpensive = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            bindUnderlying(network)
             listener.updateDefaultInterface(name, idx, isExpensive, false)
         }
 
@@ -719,6 +802,7 @@ class GozarVpnService : VpnService(), PlatformInterface {
 
             override fun onLost(network: Network) {
                 try {
+                    bindUnderlying(null)
                     listener.updateDefaultInterface("", -1, false, false)
                 } catch (_: Exception) {}
             }
