@@ -115,7 +115,8 @@ private fun GozarApp() {
                 packStreaming = prefs.getBoolean("packStreaming", false),
                 customProxyDomains = prefs.getString("customProxyDomains", "") ?: "",
                 customDirectDomains = prefs.getString("customDirectDomains", "") ?: "",
-                activeServerId = prefs.getString("activeServerId", "") ?: ""
+                activeServerId = prefs.getString("activeServerId", "") ?: "",
+                testUrl = prefs.getString("testUrl", RealUrlTester.DEFAULT_TEST_URL) ?: RealUrlTester.DEFAULT_TEST_URL
             )
         )
     }
@@ -144,6 +145,7 @@ private fun GozarApp() {
     var tab by remember { mutableIntStateOf(0) }
     var isFetching by remember { mutableStateOf(false) }
     var isTesting by remember { mutableStateOf(false) }
+    var testProgress by remember { mutableStateOf("") }
     var showImportDialog by remember { mutableStateOf(false) }
     var elapsedSec by remember { mutableLongStateOf(0L) }
 
@@ -184,6 +186,7 @@ private fun GozarApp() {
             .putString("customProxyDomains", next.customProxyDomains)
             .putString("customDirectDomains", next.customDirectDomains)
             .putString("activeServerId", next.activeServerId)
+            .putString("testUrl", next.testUrl)
             .apply()
     }
 
@@ -305,9 +308,23 @@ private fun GozarApp() {
         }
     }
 
+    fun sortServers(list: List<ServerEntry>): List<ServerEntry> {
+        return list.sortedWith(
+            compareBy<ServerEntry> {
+                when {
+                    it.status == "google" && it.latencyMs > 0 -> 0
+                    it.status == "tcp" && it.latencyMs > 0 -> 1
+                    it.status == "fail" -> 3
+                    else -> 2
+                }
+            }.thenBy { if (it.latencyMs > 0) it.latencyMs else 999999 }
+        )
+    }
+
     fun runTcpPing(batch: List<ServerEntry>) {
         if (isTesting || batch.isEmpty()) return
         isTesting = true
+        testProgress = if (isFa) "تست پینگ TCP روی ${batch.size} سرور…" else "TCP ping on ${batch.size} servers…"
         addLog("Testing TCP ping for ${batch.size} servers...")
         scope.launch {
             val results = mutableMapOf<String, Int>()
@@ -325,13 +342,53 @@ private fun GozarApp() {
                     results[s.id] = if (ok) (System.currentTimeMillis() - start).toInt().coerceAtLeast(1) else -1
                 }
             }
-            val updated = servers.map { s ->
-                val r = results[s.id]
-                if (r == null) s else s.copy(latencyMs = r, status = if (r > 0) "tcp" else "fail")
-            }.sortedWith(compareBy<ServerEntry> { if (it.latencyMs > 0) 0 else 1 }.thenBy { if (it.latencyMs > 0) it.latencyMs else 999999 })
+            val updated = sortServers(
+                servers.map { s ->
+                    val r = results[s.id]
+                    if (r == null) s else s.copy(latencyMs = r, status = if (r > 0) "tcp" else "fail")
+                }
+            )
             persistServers(updated)
             val okCount = results.values.count { it > 0 }
             addLog("TCP ping complete: $okCount/${batch.size} reachable.")
+            testProgress = ""
+            isTesting = false
+        }
+    }
+
+    fun runRealGoogleTest(batch: List<ServerEntry>) {
+        if (isTesting || batch.isEmpty()) return
+        val targetUrl = settings.testUrl.trim().ifBlank { RealUrlTester.DEFAULT_TEST_URL }
+        isTesting = true
+        testProgress = if (isFa) "تست واقعی گوگل: 0/${batch.size}…" else "Google test: 0/${batch.size}…"
+        addLog("Real URL test ($targetUrl) on ${batch.size} server(s)...")
+        scope.launch {
+            val results = withContext(Dispatchers.IO) {
+                RealUrlTester.probeBatch(ctx, batch, targetUrl, timeoutMs = 6500) { done, total, okCount ->
+                    scope.launch(Dispatchers.Main) {
+                        testProgress = if (isFa) {
+                            "تست گوگل: $done/$total ($okCount سالم)…"
+                        } else {
+                            "Google test: $done/$total ($okCount OK)…"
+                        }
+                    }
+                }
+            }
+            val updated = sortServers(
+                servers.map { s ->
+                    val r = results[s.id]
+                    if (r == null) s else s.copy(latencyMs = r, status = if (r > 0) "google" else "fail")
+                }
+            )
+            persistServers(updated)
+            val okCount = results.values.count { it > 0 }
+            addLog("Real Google test complete: $okCount/${batch.size} passed.")
+            Toast.makeText(
+                ctx,
+                if (isFa) "$okCount از ${batch.size} سرور از گوگل پاسخ گرفتند" else "$okCount/${batch.size} servers passed Google test",
+                Toast.LENGTH_SHORT
+            ).show()
+            testProgress = ""
             isTesting = false
         }
     }
@@ -522,13 +579,21 @@ private fun GozarApp() {
                             }
                         },
                         onPickFastest = {
-                            val fast = servers.filter { it.latencyMs > 0 }.minByOrNull { it.latencyMs }
+                            val fast = servers.filter { it.status == "google" && it.latencyMs > 0 }.minByOrNull { it.latencyMs }
+                                ?: servers.filter { it.latencyMs > 0 }.minByOrNull { it.latencyMs }
                             if (fast != null) {
                                 persistSettings(settings.copy(activeServerId = fast.id))
-                                Toast.makeText(ctx, "${fast.name} (${fast.latencyMs}ms)", Toast.LENGTH_SHORT).show()
+                                val tag = if (fast.status == "google") "Google" else "TCP"
+                                Toast.makeText(ctx, "${fast.name} ($tag ${fast.latencyMs}ms)", Toast.LENGTH_SHORT).show()
                                 if (vpnStatus == VpnStatus.CONNECTED) startVpnServiceFor(fast)
                             } else {
-                                runTcpPing(servers.take(30))
+                                runRealGoogleTest(servers.take(15))
+                            }
+                        },
+                        testProgress = testProgress,
+                        onTestActiveGoogle = {
+                            if (activeServer != null) {
+                                runRealGoogleTest(listOf(activeServer))
                             }
                         },
                         onOpenAntiSanction = { tab = 1 },
@@ -554,6 +619,7 @@ private fun GozarApp() {
                         servers = servers,
                         activeId = activeServer?.id ?: "",
                         isTesting = isTesting,
+                        testProgress = testProgress,
                         onSelect = { id ->
                             persistSettings(settings.copy(activeServerId = id))
                             if (vpnStatus == VpnStatus.CONNECTED) {
@@ -561,6 +627,7 @@ private fun GozarApp() {
                             }
                             tab = 0
                         },
+                        onGoogleTestBatch = { batch -> runRealGoogleTest(batch) },
                         onPingBatch = { batch -> runTcpPing(batch) },
                         onDropFailed = {
                             val kept = servers.filter { it.status != "fail" }
@@ -648,10 +715,12 @@ private fun HomeTab(
     elapsedSec: Long,
     coreVersion: String,
     isTesting: Boolean,
+    testProgress: String,
     onToggleConnect: () -> Unit,
     onModeChange: (String) -> Unit,
     onIranToggle: (Boolean) -> Unit,
     onPickFastest: () -> Unit,
+    onTestActiveGoogle: () -> Unit,
     onOpenAntiSanction: () -> Unit,
     onOpenProxies: () -> Unit
 ) {
@@ -806,7 +875,12 @@ private fun HomeTab(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = active?.let {
-                            val lat = if (it.latencyMs > 0) "${it.latencyMs}ms" else it.status
+                            val lat = when {
+                                it.status == "google" && it.latencyMs > 0 -> "Google ${it.latencyMs}ms"
+                                it.status == "tcp" && it.latencyMs > 0 -> "TCP ${it.latencyMs}ms"
+                                it.latencyMs > 0 -> "${it.latencyMs}ms"
+                                else -> it.status
+                            }
                             "${it.protocol.uppercase(Locale.ROOT)} • ${it.typeInfo} • $lat • $serverCount nodes"
                         } ?: (if (isFa) "از تب منابع یا + کانفیگ اضافه کنید" else "Fetch GitHub sources or tap +"),
                         fontSize = 12.sp,
@@ -857,13 +931,30 @@ private fun HomeTab(
                 Text(if (isFa) "سریع‌ترین سرور" else "Auto-Fastest", fontSize = 12.sp)
             }
             OutlinedButton(
-                onClick = onOpenAntiSanction,
+                onClick = onTestActiveGoogle,
+                enabled = !isTesting && active != null,
                 modifier = Modifier.weight(1f).height(44.dp),
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, GozarBorder)
+                border = BorderStroke(1.dp, GozarGreen)
             ) {
-                Text(if (isFa) "مرکز ضدتحریم" else "Anti-Sanction", fontSize = 12.sp, color = GozarNavy)
+                Text(if (isFa) "تست واقعی گوگل" else "Test Google", fontSize = 12.sp, color = GozarGreen, fontWeight = FontWeight.SemiBold)
             }
+        }
+        OutlinedButton(
+            onClick = onOpenAntiSanction,
+            modifier = Modifier.fillMaxWidth().height(40.dp),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, GozarBorder)
+        ) {
+            Text(if (isFa) "مرکز ضدتحریم و تست سایت‌های AI" else "Anti-Sanction & AI Flow", fontSize = 12.sp, color = GozarNavy)
+        }
+        if (testProgress.isNotBlank()) {
+            Text(
+                text = testProgress,
+                fontSize = 11.5.sp,
+                color = GozarGreen,
+                fontWeight = FontWeight.Medium
+            )
         }
     }
 }
@@ -1022,7 +1113,9 @@ private fun ProxiesTab(
     servers: List<ServerEntry>,
     activeId: String,
     isTesting: Boolean,
+    testProgress: String,
     onSelect: (String) -> Unit,
+    onGoogleTestBatch: (List<ServerEntry>) -> Unit,
     onPingBatch: (List<ServerEntry>) -> Unit,
     onDropFailed: () -> Unit,
     onDelete: (String) -> Unit,
@@ -1032,22 +1125,30 @@ private fun ProxiesTab(
     var search by remember { mutableStateOf("") }
     var country by remember { mutableStateOf("ALL") }
     var proto by remember { mutableStateOf("ALL") }
+    var statusFilter by remember { mutableStateOf("ALL") }
 
     val countries = remember(servers) {
         listOf("ALL") + servers.map { it.countryCode }.distinct().sorted()
     }
     val protos = listOf("ALL", "vless", "vmess", "trojan", "ss", "hy2", "tuic", "wireguard")
+    val statuses = listOf(
+        "ALL" to (if (isFa) "همه" else "All"),
+        "google" to (if (isFa) "تایید گوگل" else "Google OK"),
+        "tcp" to "TCP",
+        "fail" to (if (isFa) "خراب" else "Fail")
+    )
 
-    val filtered = remember(servers, search, country, proto) {
+    val filtered = remember(servers, search, country, proto, statusFilter) {
         val q = search.trim().lowercase(Locale.ROOT)
         servers.filter { s ->
             (country == "ALL" || s.countryCode == country) &&
                 (proto == "ALL" || s.protocol == proto) &&
+                (statusFilter == "ALL" || s.status == statusFilter) &&
                 (q.isBlank() || s.name.lowercase(Locale.ROOT).contains(q) || s.host.lowercase(Locale.ROOT).contains(q))
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(
             value = search,
             onValueChange = { search = it },
@@ -1075,32 +1176,75 @@ private fun ProxiesTab(
                 )
             }
         }
+        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            statuses.forEach { (id, lbl) ->
+                FilterChip(
+                    selected = statusFilter == id,
+                    onClick = { statusFilter = id },
+                    label = { Text(lbl, fontSize = 10.5.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = if (id == "google") GozarGreenSoft else GozarNavySoft,
+                        selectedLabelColor = if (id == "google") GozarGreen else GozarNavy
+                    )
+                )
+            }
+        }
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(
+                onClick = { onGoogleTestBatch(filtered.take(15)) },
+                enabled = !isTesting && filtered.isNotEmpty(),
+                modifier = Modifier.weight(1.25f).height(38.dp),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = GozarGreen)
+            ) {
+                Text(if (isFa) "تست گوگل (۱۵)" else "Google (15)", fontSize = 11.sp, maxLines = 1)
+            }
+            OutlinedButton(
                 onClick = { onPingBatch(filtered.take(30)) },
                 enabled = !isTesting && filtered.isNotEmpty(),
                 modifier = Modifier.weight(1f).height(38.dp),
                 shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = GozarNavy)
+                contentPadding = PaddingValues(horizontal = 6.dp),
+                border = BorderStroke(1.dp, GozarNavy)
             ) {
-                Text(if (isFa) "تست پینگ (۳۰)" else "TCP Ping (30)", fontSize = 11.5.sp)
+                Text(if (isFa) "پینگ TCP" else "TCP (30)", fontSize = 11.sp, color = GozarNavy, maxLines = 1)
             }
             OutlinedButton(
                 onClick = onDropFailed,
                 modifier = Modifier.height(38.dp),
                 shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
                 border = BorderStroke(1.dp, GozarBorder)
             ) {
-                Text(if (isFa) "حذف خراب" else "Drop Fail", fontSize = 11.sp, color = GozarRed)
+                Text(if (isFa) "حذف خراب" else "Drop", fontSize = 11.sp, color = GozarRed)
             }
             OutlinedButton(
                 onClick = onImportClick,
                 modifier = Modifier.height(38.dp),
                 shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp),
                 border = BorderStroke(1.dp, GozarBorder)
             ) {
                 Text("+", fontSize = 14.sp, color = GozarNavy)
+            }
+        }
+
+        if (testProgress.isNotBlank()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = GozarGreenSoft,
+                border = BorderStroke(1.dp, GozarGreen.copy(alpha = 0.25f))
+            ) {
+                Text(
+                    text = testProgress,
+                    fontSize = 11.5.sp,
+                    color = GozarGreen,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
             }
         }
 
@@ -1138,14 +1282,21 @@ private fun ProxiesTab(
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
                                 text = when {
+                                    s.status == "google" && s.latencyMs > 0 -> "G ${s.latencyMs}ms"
+                                    s.status == "tcp" && s.latencyMs > 0 -> "TCP ${s.latencyMs}ms"
                                     s.latencyMs > 0 -> "${s.latencyMs}ms"
                                     s.status == "fail" -> "fail"
                                     else -> "—"
                                 },
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.Bold,
-                                color = if (s.latencyMs > 0) GozarGreen else if (s.status == "fail") GozarRed else GozarMuted
+                                color = when {
+                                    s.status == "google" && s.latencyMs > 0 -> GozarGreen
+                                    s.status == "tcp" && s.latencyMs > 0 -> Color(0xFF0284C7)
+                                    s.status == "fail" -> GozarRed
+                                    else -> GozarMuted
+                                }
                             )
                             Row {
                                 IconButton(onClick = { onCopyUri(s.rawUri) }, modifier = Modifier.size(28.dp)) {
@@ -1286,6 +1437,28 @@ private fun SettingsTab(
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = settings.testUrl,
+                onValueChange = { onUpdate(settings.copy(testUrl = it)) },
+                label = { Text(if (isFa) "لینک تست واقعی سرورها" else "Real Server Test URL", fontSize = 11.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    "Google 204" to "https://www.google.com/generate_204",
+                    "Cloudflare 204" to "https://cp.cloudflare.com/generate_204",
+                    "Gstatic 204" to "https://www.gstatic.com/generate_204"
+                ).forEach { (lbl, url) ->
+                    FilterChip(
+                        selected = settings.testUrl == url,
+                        onClick = { onUpdate(settings.copy(testUrl = url)) },
+                        label = { Text(lbl, fontSize = 10.5.sp) }
+                    )
+                }
             }
         }
 

@@ -6,15 +6,6 @@ import java.net.URI
 import java.net.URLDecoder
 
 object ConfigBuilder {
-    private fun decodePart(raw: String?): String {
-        if (raw.isNullOrBlank()) return ""
-        return try {
-            URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8")
-        } catch (_: Exception) {
-            raw
-        }
-    }
-
     private fun queryMap(rawQuery: String?): Map<String, String> {
         if (rawQuery.isNullOrBlank()) return emptyMap()
         val map = mutableMapOf<String, String>()
@@ -22,19 +13,11 @@ object ConfigBuilder {
             val idx = pair.indexOf('=')
             if (idx > 0) {
                 val k = pair.substring(0, idx).lowercase()
-                val v = decodePart(pair.substring(idx + 1))
+                val v = try { URLDecoder.decode(pair.substring(idx + 1), "UTF-8") } catch (_: Exception) { pair.substring(idx + 1) }
                 map[k] = v
             }
         }
         return map
-    }
-
-    private fun splitUriParts(rawUri: String): Pair<URI, Map<String, String>> {
-        val withoutFrag = rawUri.substringBefore('#')
-        val qIdx = withoutFrag.indexOf('?')
-        val basePart = if (qIdx >= 0) withoutFrag.substring(0, qIdx) else withoutFrag
-        val rawQuery = if (qIdx >= 0) withoutFrag.substring(qIdx + 1) else null
-        return URI(basePart) to queryMap(rawQuery)
     }
 
     private fun isIpLiteral(host: String): Boolean {
@@ -118,7 +101,8 @@ object ConfigBuilder {
                         .put("password", userInfo.substring(idx + 1))
                 }
                 "vless" -> {
-                    val (u, q) = splitUriParts(s.rawUri)
+                    val u = URI(s.rawUri)
+                    val q = queryMap(u.rawQuery)
                     val out = JSONObject()
                         .put("type", "vless")
                         .put("tag", "proxy")
@@ -156,23 +140,25 @@ object ConfigBuilder {
                     out
                 }
                 "trojan" -> {
-                    val (u, q) = splitUriParts(s.rawUri)
+                    val u = URI(s.rawUri)
+                    val q = queryMap(u.rawQuery)
                     JSONObject()
                         .put("type", "trojan")
                         .put("tag", "proxy")
                         .put("server", s.host)
                         .put("server_port", s.port)
-                        .put("password", decodePart(u.rawUserInfo))
+                        .put("password", u.rawUserInfo ?: "")
                         .put("tls", JSONObject().put("enabled", true).put("server_name", q["sni"] ?: s.host))
                 }
                 "hy2" -> {
-                    val (u, q) = splitUriParts("hysteria2://" + s.rawUri.substringAfter("://"))
+                    val u = URI("hysteria2://" + s.rawUri.substringAfter("://"))
+                    val q = queryMap(u.rawQuery)
                     val out = JSONObject()
                         .put("type", "hysteria2")
                         .put("tag", "proxy")
                         .put("server", s.host)
                         .put("server_port", s.port)
-                        .put("password", decodePart(u.rawUserInfo))
+                        .put("password", u.rawUserInfo ?: "")
                         .put("tls", JSONObject().put("enabled", true).put("server_name", q["sni"] ?: s.host).put("insecure", q["insecure"] == "1"))
                     val obfs = q["obfs"]
                     val obfsPass = q["obfs-password"]
@@ -182,10 +168,11 @@ object ConfigBuilder {
                     out
                 }
                 "tuic" -> {
-                    val (u, q) = splitUriParts(s.rawUri)
+                    val u = URI(s.rawUri)
+                    val q = queryMap(u.rawQuery)
                     val info = u.rawUserInfo ?: ""
-                    val uuid = decodePart(info.substringBefore(':'))
-                    val pass = if (info.contains(':')) decodePart(info.substringAfter(':')) else ""
+                    val uuid = info.substringBefore(':')
+                    val pass = if (info.contains(':')) info.substringAfter(':') else ""
                     JSONObject()
                         .put("type", "tuic")
                         .put("tag", "proxy")
@@ -205,8 +192,9 @@ object ConfigBuilder {
 
     private fun buildWireGuardEndpoint(s: ServerEntry): JSONObject? {
         return try {
-            val (u, q) = splitUriParts("wireguard://" + s.rawUri.substringAfter("://"))
-            val privKey = decodePart(u.rawUserInfo)
+            val u = URI("wireguard://" + s.rawUri.substringAfter("://"))
+            val q = queryMap(u.rawQuery)
+            val privKey = (u.rawUserInfo ?: "").let { if (it.isNotBlank()) URLDecoder.decode(it, "UTF-8") else "" }
             val pubKey = q["publickey"] ?: q["peer_public_key"] ?: q["pubkey"] ?: return null
             if (privKey.isBlank()) return null
             val addrList = (q["address"] ?: "172.16.0.2/32")
@@ -241,6 +229,73 @@ object ConfigBuilder {
         } else {
             buildOutbound(active) != null
         }
+    }
+
+    fun buildProbeConfig(entries: List<Pair<ServerEntry, Int>>): Pair<String, List<Pair<ServerEntry, Int>>>? {
+        val inbounds = JSONArray()
+        val outbounds = JSONArray()
+        val endpoints = JSONArray()
+        val rules = JSONArray()
+        val accepted = mutableListOf<Pair<ServerEntry, Int>>()
+
+        for ((server, port) in entries) {
+            val idx = accepted.size
+            val inTag = "in-$idx"
+            val outTag = "out-$idx"
+
+            if (server.protocol == "wireguard") {
+                val ep = buildWireGuardEndpoint(server) ?: continue
+                ep.put("tag", outTag)
+                endpoints.put(ep)
+            } else {
+                val out = buildOutbound(server) ?: continue
+                out.put("tag", outTag)
+                outbounds.put(out)
+            }
+
+            inbounds.put(
+                JSONObject()
+                    .put("type", "mixed")
+                    .put("tag", inTag)
+                    .put("listen", "127.0.0.1")
+                    .put("listen_port", port)
+            )
+            rules.put(
+                JSONObject()
+                    .put("inbound", JSONArray().put(inTag))
+                    .put("outbound", outTag)
+            )
+            accepted.add(server to port)
+        }
+
+        if (accepted.isEmpty()) return null
+
+        outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
+
+        val root = JSONObject()
+            .put("log", JSONObject().put("level", "error").put("timestamp", false))
+            .put(
+                "dns",
+                JSONObject()
+                    .put("servers", JSONArray().put(JSONObject().put("tag", "direct-dns").put("type", "local")))
+                    .put("final", "direct-dns")
+                    .put("strategy", "prefer_ipv4")
+            )
+            .put("inbounds", inbounds)
+            .put("outbounds", outbounds)
+            .put(
+                "route",
+                JSONObject()
+                    .put("rules", rules)
+                    .put("final", "direct")
+                    .put("default_domain_resolver", "direct-dns")
+            )
+
+        if (endpoints.length() > 0) {
+            root.put("endpoints", endpoints)
+        }
+
+        return root.toString() to accepted
     }
 
     fun buildSingBoxConfig(active: ServerEntry, st: ClientSettings, includeTun: Boolean = true): String {

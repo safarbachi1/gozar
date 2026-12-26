@@ -30,16 +30,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface as JavaNetworkInterface
+import java.net.Proxy
+import java.net.ServerSocket
+import java.net.URL
 import java.net.UnknownHostException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import io.nekohasekai.libbox.Notification as LibboxNotification
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 
@@ -105,6 +111,254 @@ private class LibboxNetIfIterator(private val items: List<LibboxNetworkInterface
     override fun next(): LibboxNetworkInterface = items[idx++]
 }
 
+private fun createAndroidLocalDns(): LocalDNSTransport = object : LocalDNSTransport {
+    override fun raw(): Boolean = false
+
+    override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
+        try {
+            val host = domain.trim().trimEnd('.')
+            if (host.isEmpty()) {
+                ctx.errorCode(3)
+                return
+            }
+            val all = InetAddress.getAllByName(host)
+            val filtered = when (network) {
+                "ip4" -> all.filterIsInstance<Inet4Address>()
+                "ip6" -> all.filterIsInstance<Inet6Address>()
+                else -> all.toList()
+            }.mapNotNull { it.hostAddress }.filter { it.isNotBlank() }
+
+            if (filtered.isEmpty()) {
+                ctx.errorCode(3)
+            } else {
+                ctx.success(filtered.joinToString("\n"))
+            }
+        } catch (_: UnknownHostException) {
+            ctx.errorCode(3)
+        } catch (_: Exception) {
+            ctx.errorCode(2)
+        }
+    }
+
+    override fun exchange(ctx: ExchangeContext, message: ByteArray) {
+        ctx.errorCode(2)
+    }
+}
+
+private fun collectSystemInterfaces(): NetworkInterfaceIterator {
+    val result = mutableListOf<LibboxNetworkInterface>()
+    try {
+        val en = JavaNetworkInterface.getNetworkInterfaces()
+        while (en != null && en.hasMoreElements()) {
+            val nif = en.nextElement()
+            if (nif.isLoopback) continue
+            val addrs = nif.interfaceAddresses.mapNotNull { ia ->
+                val host = ia.address.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+                "$host/${ia.networkPrefixLength}"
+            }
+            var flags = 0
+            if (nif.isUp) flags = flags or 1
+            if (nif.isLoopback) flags = flags or 4
+            if (nif.isPointToPoint) flags = flags or 8
+            if (nif.supportsMulticast()) flags = flags or 16
+
+            val lower = nif.name.lowercase(Locale.ROOT)
+            val ifType = when {
+                lower.startsWith("wlan") || lower.startsWith("wifi") -> Libbox.InterfaceTypeWIFI
+                lower.startsWith("rmnet") || lower.startsWith("ccmni") || lower.startsWith("pdp") -> Libbox.InterfaceTypeCellular
+                lower.startsWith("eth") -> Libbox.InterfaceTypeEthernet
+                else -> Libbox.InterfaceTypeOther
+            }
+
+            result.add(
+                LibboxNetworkInterface().apply {
+                    setIndex(nif.index)
+                    setMTU(if (nif.mtu > 0) nif.mtu else 1500)
+                    setName(nif.name)
+                    setAddresses(StringListIterator(addrs))
+                    setFlags(flags)
+                    setType(ifType)
+                    setDNSServer(StringListIterator(emptyList()))
+                    setMetered(false)
+                }
+            )
+        }
+    } catch (_: Exception) {}
+    return LibboxNetIfIterator(result)
+}
+
+private class HeadlessProbePlatform : PlatformInterface {
+    private val dns = createAndroidLocalDns()
+    override fun localDNSTransport(): LocalDNSTransport = dns
+    override fun usePlatformAutoDetectInterfaceControl(): Boolean = false
+    override fun autoDetectInterfaceControl(fd: Int) {}
+    override fun openTun(options: TunOptions): Int = throw UnsupportedOperationException("Probe has no TUN")
+    override fun writeLog(message: String) {}
+    override fun useProcFS(): Boolean = false
+    override fun findConnectionOwner(ipProtocol: Int, sourceAddress: String, sourcePort: Int, destinationAddress: String, destinationPort: Int): Int = -1
+    override fun packageNameByUid(uid: Int): String = ""
+    override fun uidByPackageName(packageName: String): Int = -1
+    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {}
+    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {}
+    override fun getInterfaces(): NetworkInterfaceIterator = collectSystemInterfaces()
+    override fun underNetworkExtension(): Boolean = false
+    override fun includeAllNetworks(): Boolean = false
+    override fun readWIFIState(): WIFIState? = null
+    override fun systemCertificates(): StringIterator = StringListIterator(emptyList())
+    override fun clearDNSCache() {}
+    override fun sendNotification(notification: LibboxNotification) {}
+}
+
+object RealUrlTester {
+    const val DEFAULT_TEST_URL = "https://www.google.com/generate_204"
+
+    private fun allocateFreePorts(count: Int): List<Int> {
+        val sockets = mutableListOf<ServerSocket>()
+        val ports = mutableListOf<Int>()
+        try {
+            repeat(count) {
+                val s = ServerSocket(0)
+                sockets.add(s)
+                ports.add(s.localPort)
+            }
+        } finally {
+            sockets.forEach { try { it.close() } catch (_: Exception) {} }
+        }
+        return ports
+    }
+
+    private fun httpProbeThroughPort(port: Int, targetUrl: String, timeoutMs: Int): Int {
+        val start = System.currentTimeMillis()
+        var conn: HttpURLConnection? = null
+        return try {
+            val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
+            conn = (URL(targetUrl).openConnection(proxy) as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                instanceFollowRedirects = false
+                useCaches = false
+                setRequestProperty("Connection", "close")
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+            }
+            val code = conn.responseCode
+            if (code in 200..399) {
+                (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
+            } else {
+                -1
+            }
+        } catch (_: Exception) {
+            -1
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    fun probeSingle(context: Context, server: ServerEntry, targetUrl: String, timeoutMs: Int = 6500): Int {
+        val port = allocateFreePorts(1).firstOrNull() ?: return -1
+        val built = ConfigBuilder.buildProbeConfig(listOf(server to port)) ?: return -1
+        var service: BoxService? = null
+        return try {
+            GozarVpnService.ensureLibboxSetup(context)
+            service = Libbox.newService(built.first, HeadlessProbePlatform())
+            service.start()
+            Thread.sleep(120)
+            httpProbeThroughPort(port, targetUrl, timeoutMs)
+        } catch (_: Throwable) {
+            -1
+        } finally {
+            try { service?.close() } catch (_: Throwable) {}
+        }
+    }
+
+    fun probeBatch(
+        context: Context,
+        servers: List<ServerEntry>,
+        rawUrl: String,
+        timeoutMs: Int = 6500,
+        onProgress: (done: Int, total: Int, okCount: Int) -> Unit
+    ): Map<String, Int> {
+        val targetUrl = rawUrl.trim().let {
+            if (it.startsWith("https://", true) || it.startsWith("http://", true)) it else DEFAULT_TEST_URL
+        }
+        val results = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        if (servers.isEmpty()) return results
+
+        val total = servers.size
+        val done = AtomicInteger(0)
+        val ok = AtomicInteger(0)
+
+        try {
+            GozarVpnService.ensureLibboxSetup(context)
+        } catch (t: Throwable) {
+            VpnState.log("Probe core init failed: ${t.message ?: t.javaClass.simpleName}")
+            servers.forEach { results[it.id] = -1 }
+            return results
+        }
+
+        val ports = allocateFreePorts(servers.size)
+        val paired = servers.zip(ports)
+        val built = ConfigBuilder.buildProbeConfig(paired)
+        if (built == null) {
+            servers.forEach { results[it.id] = -1 }
+            return results
+        }
+
+        // Mark unsupported servers immediately
+        val acceptedIds = built.second.map { it.first.id }.toSet()
+        for (s in servers) {
+            if (s.id !in acceptedIds) {
+                results[s.id] = -1
+                onProgress(done.incrementAndGet(), total, ok.get())
+            }
+        }
+
+        var batchService: BoxService? = null
+        val batchStarted = try {
+            val svc = Libbox.newService(built.first, HeadlessProbePlatform())
+            batchService = svc
+            svc.start()
+            Thread.sleep(180)
+            true
+        } catch (t: Throwable) {
+            VpnState.log("Batch probe fallback to single mode: ${t.message ?: t.javaClass.simpleName}")
+            try { batchService?.close() } catch (_: Throwable) {}
+            batchService = null
+            false
+        }
+
+        if (batchStarted) {
+            val pool = Executors.newFixedThreadPool(minOf(5, built.second.size.coerceAtLeast(1)))
+            try {
+                for ((server, port) in built.second) {
+                    pool.execute {
+                        val ms = httpProbeThroughPort(port, targetUrl, timeoutMs)
+                        results[server.id] = ms
+                        val curOk = if (ms > 0) ok.incrementAndGet() else ok.get()
+                        onProgress(done.incrementAndGet(), total, curOk)
+                    }
+                }
+                pool.shutdown()
+                pool.awaitTermination((timeoutMs.toLong() * 4L + 15000L), TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {
+                pool.shutdownNow()
+            } finally {
+                try { batchService?.close() } catch (_: Throwable) {}
+            }
+        } else {
+            // Safe 1-by-1 fallback so a single malformed server never fails the whole test
+            for ((server, _) in built.second) {
+                val ms = probeSingle(context, server, targetUrl, timeoutMs)
+                results[server.id] = ms
+                val curOk = if (ms > 0) ok.incrementAndGet() else ok.get()
+                onProgress(done.incrementAndGet(), total, curOk)
+            }
+        }
+
+        return results
+    }
+}
+
 class GozarVpnService : VpnService(), PlatformInterface {
     companion object {
         const val ACTION_START = "app.gozar.vpn.action.START"
@@ -116,6 +370,25 @@ class GozarVpnService : VpnService(), PlatformInterface {
 
         @Volatile
         private var libboxReady = false
+
+        @Synchronized
+        fun ensureLibboxSetup(context: Context) {
+            if (libboxReady) return
+            val appCtx = context.applicationContext
+            val workDir = File(appCtx.filesDir, "sing-box").apply { mkdirs() }
+            val tmpDir = File(appCtx.cacheDir, "sing-box-tmp").apply { mkdirs() }
+            val setup = SetupOptions().apply {
+                setBasePath(appCtx.filesDir.absolutePath)
+                setWorkingPath(workDir.absolutePath)
+                setTempPath(tmpDir.absolutePath)
+                setFixAndroidStack(true)
+            }
+            Libbox.setup(setup)
+            libboxReady = true
+            try {
+                VpnState.setCoreVersion(Libbox.version())
+            } catch (_: Throwable) {}
+        }
     }
 
     private val worker = Executors.newSingleThreadExecutor()
@@ -124,39 +397,7 @@ class GozarVpnService : VpnService(), PlatformInterface {
     private var defaultCallback: ConnectivityManager.NetworkCallback? = null
     private var currentServerName: String = ""
 
-    private val localDns = object : LocalDNSTransport {
-        override fun raw(): Boolean = false
-
-        override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
-            try {
-                val host = domain.trim().trimEnd('.')
-                if (host.isEmpty()) {
-                    ctx.errorCode(3)
-                    return
-                }
-                val all = InetAddress.getAllByName(host)
-                val filtered = when (network) {
-                    "ip4" -> all.filterIsInstance<Inet4Address>()
-                    "ip6" -> all.filterIsInstance<Inet6Address>()
-                    else -> all.toList()
-                }.mapNotNull { it.hostAddress }.filter { it.isNotBlank() }
-
-                if (filtered.isEmpty()) {
-                    ctx.errorCode(3)
-                } else {
-                    ctx.success(filtered.joinToString("\n"))
-                }
-            } catch (_: UnknownHostException) {
-                ctx.errorCode(3)
-            } catch (_: Exception) {
-                ctx.errorCode(2)
-            }
-        }
-
-        override fun exchange(ctx: ExchangeContext, message: ByteArray) {
-            ctx.errorCode(2)
-        }
-    }
+    private val localDns = createAndroidLocalDns()
 
     override fun onCreate() {
         super.onCreate()
@@ -204,21 +445,7 @@ class GozarVpnService : VpnService(), PlatformInterface {
                 throw IllegalStateException("Generated config.json is empty.")
             }
 
-            if (!libboxReady) {
-                val workDir = File(filesDir, "sing-box").apply { mkdirs() }
-                val tmpDir = File(cacheDir, "sing-box-tmp").apply { mkdirs() }
-                val setup = SetupOptions().apply {
-                    setBasePath(filesDir.absolutePath)
-                    setWorkingPath(workDir.absolutePath)
-                    setTempPath(tmpDir.absolutePath)
-                    setFixAndroidStack(true)
-                }
-                Libbox.setup(setup)
-                libboxReady = true
-                try {
-                    VpnState.setCoreVersion(Libbox.version())
-                } catch (_: Throwable) {}
-            }
+            ensureLibboxSetup(this)
 
             VpnState.log("Starting embedded sing-box core for $serverName...")
             val service = Libbox.newService(configJson, this)
@@ -515,47 +742,7 @@ class GozarVpnService : VpnService(), PlatformInterface {
         defaultCallback = null
     }
 
-    override fun getInterfaces(): NetworkInterfaceIterator {
-        val result = mutableListOf<LibboxNetworkInterface>()
-        try {
-            val en = JavaNetworkInterface.getNetworkInterfaces()
-            while (en != null && en.hasMoreElements()) {
-                val nif = en.nextElement()
-                if (nif.isLoopback) continue
-                val addrs = nif.interfaceAddresses.mapNotNull { ia ->
-                    val host = ia.address.hostAddress?.substringBefore('%') ?: return@mapNotNull null
-                    "$host/${ia.networkPrefixLength}"
-                }
-                var flags = 0
-                if (nif.isUp) flags = flags or 1
-                if (nif.isLoopback) flags = flags or 4
-                if (nif.isPointToPoint) flags = flags or 8
-                if (nif.supportsMulticast()) flags = flags or 16
-
-                val lower = nif.name.lowercase(Locale.ROOT)
-                val ifType = when {
-                    lower.startsWith("wlan") || lower.startsWith("wifi") -> Libbox.InterfaceTypeWIFI
-                    lower.startsWith("rmnet") || lower.startsWith("ccmni") || lower.startsWith("pdp") -> Libbox.InterfaceTypeCellular
-                    lower.startsWith("eth") -> Libbox.InterfaceTypeEthernet
-                    else -> Libbox.InterfaceTypeOther
-                }
-
-                result.add(
-                    LibboxNetworkInterface().apply {
-                        setIndex(nif.index)
-                        setMTU(if (nif.mtu > 0) nif.mtu else 1500)
-                        setName(nif.name)
-                        setAddresses(StringListIterator(addrs))
-                        setFlags(flags)
-                        setType(ifType)
-                        setDNSServer(StringListIterator(emptyList()))
-                        setMetered(false)
-                    }
-                )
-            }
-        } catch (_: Exception) {}
-        return LibboxNetIfIterator(result)
-    }
+    override fun getInterfaces(): NetworkInterfaceIterator = collectSystemInterfaces()
 
     override fun underNetworkExtension(): Boolean = false
 

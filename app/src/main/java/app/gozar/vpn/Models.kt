@@ -59,7 +59,8 @@ data class ClientSettings(
     val packStreaming: Boolean = false,
     val customProxyDomains: String = "",
     val customDirectDomains: String = "",
-    val activeServerId: String = ""
+    val activeServerId: String = "",
+    val testUrl: String = "https://www.google.com/generate_204"
 )
 
 object AntiSanctionData {
@@ -223,7 +224,7 @@ object UriParser {
 
     fun decodeBase64(input: String): String {
         return try {
-            val clean = input.trim().replace("\\s".toRegex(), "").replace('-', '+').replace('_', '/')
+            val clean = input.trim().replace("\s".toRegex(), "").replace('-', '+').replace('_', '/')
             val padded = clean + "=".repeat((4 - clean.length % 4) % 4)
             String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8)
         } catch (_: Exception) {
@@ -296,15 +297,11 @@ object UriParser {
             line.startsWith("wireguard://", true) -> "wireguard" to line
             else -> return null
         }
-        val fragIdx = norm.indexOf('#')
-        val withoutFrag = if (fragIdx >= 0) norm.substring(0, fragIdx) else norm
-        val rawFrag = if (fragIdx >= 0) norm.substring(fragIdx + 1) else ""
-        val beforeQuery = withoutFrag.substringBefore('?')
-        val u = URI(beforeQuery)
+        val u = URI(norm)
         val host = (u.host ?: "").trim('[', ']')
         if (host.isBlank()) return null
         val port = if (u.port > 0) u.port else if (proto == "wireguard") 51820 else 443
-        var name = unesc(rawFrag).trim()
+        var name = unesc(u.rawFragment ?: "").trim()
         if (name.isBlank()) name = "${proto.uppercase(Locale.ROOT)} $host:$port"
         if (name.length > 64) name = name.substring(0, 64)
         var cc = CountryHelper.detect(name, host)
