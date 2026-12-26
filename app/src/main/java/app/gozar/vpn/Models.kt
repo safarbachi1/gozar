@@ -224,7 +224,7 @@ object UriParser {
 
     fun decodeBase64(input: String): String {
         return try {
-            val clean = input.trim().replace("\s".toRegex(), "").replace('-', '+').replace('_', '/')
+            val clean = input.trim().replace("\\s".toRegex(), "").replace('-', '+').replace('_', '/')
             val padded = clean + "=".repeat((4 - clean.length % 4) % 4)
             String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8)
         } catch (_: Exception) {
